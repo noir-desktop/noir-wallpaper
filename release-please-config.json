@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "packages": {
+    ".": {
+      "release-type": "rust",
+      "changelog-path": "CHANGELOG.md",
+      "bump-minor-pre-major": true,
+      "include-v-in-tag": true,
+      "include-component-in-tag": false
+    }
+  },
+  "bootstrap-sha": "b0d049305444e97b8e44b610bfc26db122109ea3"
+}
