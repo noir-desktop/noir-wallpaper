@@ -45,7 +45,7 @@ fn parse_show(args: &[String]) -> Option<Wallpaper> {
         }
     }
     Some(Wallpaper {
-        path: image?,
+        path: Some(image?),
         fit,
         background,
     })
@@ -211,13 +211,26 @@ fn handle_line(app: &mut App, line: &str, qh: &wayland_client::QueueHandle<App>)
         }) => {
             if let Err(e) = app.set(
                 Wallpaper {
-                    path,
+                    path: Some(path),
                     fit,
                     background,
                 },
                 fade_ms,
                 qh,
             ) {
+                println!("{}", error_event(&e));
+            }
+        }
+        Ok(Command::Color {
+            background,
+            fade_ms,
+        }) => {
+            let solid = Wallpaper {
+                path: None,
+                fit: Fit::Fill,
+                background,
+            };
+            if let Err(e) = app.set(solid, fade_ms, qh) {
                 println!("{}", error_event(&e));
             }
         }

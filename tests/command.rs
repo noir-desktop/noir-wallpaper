@@ -69,3 +69,16 @@ fn events_are_json_lines() {
     assert_eq!(m["output"], "DP-1");
     assert_eq!((m["x"].as_i64(), m["y"].as_i64()), (Some(10), Some(20)));
 }
+
+#[test]
+fn parses_color() {
+    assert_eq!(
+        parse_command(r##"{"cmd":"color","background":"#112233","fade_ms":200}"##).unwrap(),
+        Command::Color {
+            background: Rgb(0x11, 0x22, 0x33),
+            fade_ms: 200
+        }
+    );
+    assert!(parse_command(r#"{"cmd":"color"}"#).is_err());
+    assert!(parse_command(r#"{"cmd":"color","background":"blue"}"#).is_err());
+}

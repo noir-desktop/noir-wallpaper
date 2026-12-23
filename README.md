@@ -18,6 +18,7 @@ noir-wallpaper is that separate process. It decodes the image once, writes the p
 - Cross-fade between images in the compositor through `wp_alpha_modifier_v1`.
 - Fractional scale through `wp_fractional_scale_v1` and `wp_viewporter`.
 - Output hotplug without restarting.
+- A solid color wallpaper that costs 4 bytes per output: a 1x1 buffer the compositor stretches with `wp_viewporter`.
 - `hide` and `show` commands that destroy and recreate the surfaces.
 - Right click on the wallpaper reported as an event, so the shell can open its own menu.
 
@@ -50,6 +51,7 @@ Commands go to stdin, one JSON object per line:
 | Command | Effect |
 |---|---|
 | `{"cmd":"set","path":"/p/a.jpg","fit":"fill","background":"#0B0B0C","fade_ms":400}` | Show the image. `fit` defaults to `fill`, `background` to `#0B0B0C`, `fade_ms` to `0` (instant, capped at 5000). |
+| `{"cmd":"color","background":"#202020","fade_ms":300}` | Show one color on every output. |
 | `{"cmd":"hide"}` | Destroy the surfaces. |
 | `{"cmd":"show"}` | Recreate the surfaces with the last image. |
 | `{"cmd":"quit"}` | Exit with code 0. |
@@ -68,6 +70,7 @@ Closing stdin also stops the daemon within a second. Diagnostics go to stderr. S
 - The root surface always holds the final image at the output's pixel size (logical size times scale), because some compositors mirror only the root surface of a layer surface (Umbriel's overview does).
 - A fade puts the old image in a temporary subsurface above the root and steps its `wp_alpha_modifier_v1` factor from opaque to transparent, then destroys the subsurface.
 - Buffers are written to an anonymous memory file. The daemon keeps no mapping or file descriptor after the compositor takes the buffer, and it destroys the buffer on release.
+- Outputs with the same pixel size share one `wl_buffer`: the image is decoded, fitted and uploaded once and attached to each of them, and the buffer is destroyed when the last output releases it. A solid color is a 1x1 buffer stretched by the compositor.
 - A new image decodes once per distinct output size. The decoded source is dropped as soon as the output buffer exists.
 - glibc is told to map big allocations and to trim the heap after each repaint, so the freed pixels go back to the system.
 - The parsing, fitting and geometry code is plain Rust with tests that need no compositor.

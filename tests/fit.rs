@@ -127,3 +127,11 @@ fn parses_colors() {
     assert_eq!(parse_color("#12"), None);
     assert_eq!(parse_color("#GGGGGG"), None);
 }
+
+#[test]
+fn solid_fills_every_pixel() {
+    let buf = noir_wallpaper::fit::solid(BG, 3, 2);
+    assert_eq!((buf.width, buf.height), (3, 2));
+    assert_eq!(buf.data.len(), 3 * 2 * 4);
+    assert!(buf.data.chunks_exact(4).all(|p| p == BGCOL));
+}

@@ -77,6 +77,20 @@ pub fn decode(path: &Path) -> Result<DynamicImage, Error> {
     image::open(path).map_err(|e| Error::Decode(format!("cannot decode image: {e}")))
 }
 
+/// A buffer of one color.
+pub fn solid(bg: Rgb, width: u32, height: u32) -> Buffer {
+    let (width, height) = (width.max(1), height.max(1));
+    let mut data = vec![0u8; (width * height * 4) as usize];
+    for px in data.chunks_exact_mut(4) {
+        px.copy_from_slice(&[bg.2, bg.1, bg.0, 255]);
+    }
+    Buffer {
+        width,
+        height,
+        data,
+    }
+}
+
 /// Fit `img` into a `width` x `height` buffer. Takes the image by value so the
 /// decoded source is dropped before this function returns.
 pub fn fit_image(img: DynamicImage, fit: Fit, bg: Rgb, width: u32, height: u32) -> Buffer {

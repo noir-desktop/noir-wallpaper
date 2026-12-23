@@ -17,6 +17,11 @@ pub enum Command {
         background: Rgb,
         fade_ms: u64,
     },
+    /// A solid color wallpaper: a 1x1 buffer the compositor stretches.
+    Color {
+        background: Rgb,
+        fade_ms: u64,
+    },
     Hide,
     Show,
     Quit,
@@ -32,6 +37,17 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
         "hide" => Ok(Command::Hide),
         "show" => Ok(Command::Show),
         "quit" => Ok(Command::Quit),
+        "color" => {
+            let background = v
+                .get("background")
+                .and_then(Value::as_str)
+                .and_then(parse_color)
+                .ok_or("color needs \"background\" as #RRGGBB")?;
+            Ok(Command::Color {
+                background,
+                fade_ms: fade_ms(&v)?,
+            })
+        }
         "set" => {
             let path = v
                 .get("path")
@@ -52,13 +68,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                     .and_then(parse_color)
                     .ok_or("\"background\" must be #RRGGBB")?,
             };
-            let fade_ms = match v.get("fade_ms") {
-                None => 0,
-                Some(f) => f
-                    .as_u64()
-                    .ok_or("\"fade_ms\" must be a non-negative integer")?
-                    .min(MAX_FADE_MS),
-            };
+            let fade_ms = fade_ms(&v)?;
             Ok(Command::Set {
                 path: PathBuf::from(path),
                 fit,
@@ -67,6 +77,16 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             })
         }
         other => Err(format!("unknown command: {other}")),
+    }
+}
+
+fn fade_ms(v: &Value) -> Result<u64, String> {
+    match v.get("fade_ms") {
+        None => Ok(0),
+        Some(f) => Ok(f
+            .as_u64()
+            .ok_or("\"fade_ms\" must be a non-negative integer")?
+            .min(MAX_FADE_MS)),
     }
 }
 

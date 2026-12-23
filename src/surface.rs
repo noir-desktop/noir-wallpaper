@@ -1,6 +1,7 @@
 //! One background layer surface per output, painted through `wl_shm`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wayland_client::globals::GlobalListContents;
@@ -21,7 +22,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::command::context_menu_event;
 use crate::fit::{self, Fit, Rgb};
 use crate::geometry::{pixel_size, scale_120};
-use crate::shm;
+use crate::shm::{self, BufferState};
 
 pub const NAMESPACE: &str = "noir-shell-wallpaper";
 /// `BTN_RIGHT` from linux/input-event-codes.h.
@@ -30,16 +31,37 @@ const FADE_STEP: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone)]
 pub struct Wallpaper {
-    pub path: PathBuf,
+    /// `None` is a solid color wallpaper.
+    pub path: Option<PathBuf>,
     pub fit: Fit,
     pub background: Rgb,
 }
 
-/// Fitted pixels per distinct buffer size, alive for one repaint pass only.
+/// A buffer shared by every output that needs the same pixel size.
+struct Shared {
+    buffer: wl_buffer::WlBuffer,
+    state: Arc<BufferState>,
+}
+
+type BufferCache = Vec<((u32, u32), Shared)>;
+
+/// Buffers made during one repaint pass. The pixels are not kept: each size is
+/// decoded and fitted once, uploaded once and attached to every output that needs it.
 #[derive(Default)]
 struct Caches {
-    new: Vec<((u32, u32), fit::Buffer)>,
-    old: Vec<((u32, u32), fit::Buffer)>,
+    new: BufferCache,
+    old: BufferCache,
+}
+
+impl Caches {
+    /// Destroy buffers that were made but never attached (a pass that failed half way).
+    fn finish(self) {
+        for (_, s) in self.new.into_iter().chain(self.old) {
+            if s.state.never_used() {
+                s.buffer.destroy();
+            }
+        }
+    }
 }
 
 struct FadeRequest {
@@ -183,11 +205,12 @@ impl App {
                         s.painted = p;
                     }
                 }
+                caches.finish();
                 return Err(e);
             }
         }
         self.last_error = None;
-        drop(caches);
+        caches.finish();
         trim_memory();
         Ok(())
     }
@@ -316,9 +339,16 @@ impl App {
             return Ok(());
         }
 
-        let data = pixels(&mut caches.new, &wallpaper, pw, ph)?;
-        let buffer = shm::create_buffer(&self.g.shm, qh, data, pw, ph)
-            .map_err(|e| format!("cannot create buffer: {e}"))?;
+        let stretch = surf.viewport.is_some();
+        let buffer = shared_buffer(
+            &self.g.shm,
+            qh,
+            &mut caches.new,
+            &wallpaper,
+            pw,
+            ph,
+            stretch,
+        )?;
 
         // The old image goes in a temporary subsurface that fades out above the root.
         let mut new_fade = None;
@@ -326,8 +356,8 @@ impl App {
             (fade, &self.g.subcompositor, &self.g.alpha_modifier)
         {
             // A failure to rebuild the old image only skips the fade.
-            if let Ok(old) = pixels(&mut caches.old, &req.old, pw, ph)
-                && let Ok(old_buf) = shm::create_buffer(&self.g.shm, qh, old, pw, ph)
+            if let Ok(old_buf) =
+                shared_buffer(&self.g.shm, qh, &mut caches.old, &req.old, pw, ph, stretch)
             {
                 let surface = self.g.compositor.create_surface(qh, ());
                 let subsurface = sub.get_subsurface(&surface, &surf.surface, qh, ());
@@ -345,7 +375,7 @@ impl App {
                     None => surface.set_buffer_scale(buffer_scale),
                 }
                 surface.attach(Some(&old_buf), 0, 0);
-                surface.damage_buffer(0, 0, pw as i32, ph as i32);
+                surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
                 surface.commit();
                 new_fade = Some(Fade {
                     surface,
@@ -364,7 +394,7 @@ impl App {
             surf.surface.set_buffer_scale(buffer_scale);
         }
         surf.surface.attach(Some(&buffer), 0, 0);
-        surf.surface.damage_buffer(0, 0, pw as i32, ph as i32);
+        surf.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surf.surface.commit();
 
         if let Some(s) = self.outputs[idx].surf.as_mut() {
@@ -394,7 +424,7 @@ impl App {
     fn repaint(&mut self, idx: usize, qh: &QueueHandle<App>) {
         let mut caches = Caches::default();
         let r = self.paint(idx, qh, &mut caches, None);
-        drop(caches);
+        caches.finish();
         trim_memory();
         self.report(r);
     }
@@ -406,23 +436,49 @@ impl App {
     }
 }
 
-/// Fitted pixels for `wallpaper` at `pw` x `ph`, decoded once per distinct size.
-fn pixels<'a>(
-    cache: &'a mut Vec<((u32, u32), fit::Buffer)>,
+/// The buffer for `wallpaper` at `pw` x `ph`, made once per distinct size and then
+/// shared. A solid color on a compositor with `wp_viewporter` is a 1x1 buffer that
+/// the compositor stretches, so it costs 4 bytes whatever the output size. The
+/// returned buffer is already counted as attached once.
+fn shared_buffer<D>(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<D>,
+    cache: &mut BufferCache,
     wallpaper: &Wallpaper,
     pw: u32,
     ph: u32,
-) -> Result<&'a [u8], String> {
-    let pos = match cache.iter().position(|(size, _)| *size == (pw, ph)) {
+    stretch: bool,
+) -> Result<wl_buffer::WlBuffer, String>
+where
+    D: Dispatch<wl_shm::WlShm, ()>
+        + Dispatch<wl_shm_pool::WlShmPool, ()>
+        + Dispatch<wl_buffer::WlBuffer, Arc<BufferState>>
+        + 'static,
+{
+    let (bw, bh) = if wallpaper.path.is_none() && stretch {
+        (1, 1)
+    } else {
+        (pw, ph)
+    };
+    let pos = match cache.iter().position(|(size, _)| *size == (bw, bh)) {
         Some(p) => p,
         None => {
-            let img = fit::decode(&wallpaper.path).map_err(|e| e.to_string())?;
-            let buf = fit::fit_image(img, wallpaper.fit, wallpaper.background, pw, ph);
-            cache.push(((pw, ph), buf));
+            let pixels = match &wallpaper.path {
+                None => fit::solid(wallpaper.background, bw, bh),
+                Some(path) => {
+                    let img = fit::decode(path).map_err(|e| e.to_string())?;
+                    fit::fit_image(img, wallpaper.fit, wallpaper.background, bw, bh)
+                }
+            };
+            let (buffer, state) = shm::create_buffer(shm, qh, &pixels.data, bw, bh)
+                .map_err(|e| format!("cannot create buffer: {e}"))?;
+            cache.push(((bw, bh), Shared { buffer, state }));
             cache.len() - 1
         }
     };
-    Ok(&cache[pos].1.data)
+    let shared = &cache[pos].1;
+    shared.state.acquire();
+    Ok(shared.buffer.clone())
 }
 
 fn finish_fade(s: &mut Surf) {
@@ -585,17 +641,20 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, u32> for App {
     }
 }
 
-impl Dispatch<wl_buffer::WlBuffer, ()> for App {
+impl Dispatch<wl_buffer::WlBuffer, Arc<BufferState>> for App {
     fn event(
         _: &mut Self,
         buffer: &wl_buffer::WlBuffer,
         event: wl_buffer::Event,
-        _: &(),
+        state: &Arc<BufferState>,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // The compositor copied the pixels; a still wallpaper needs no buffer on our side.
-        if let wl_buffer::Event::Release = event {
+        // The compositor copied the pixels; once every output released the buffer, a
+        // still wallpaper needs none on our side.
+        if let wl_buffer::Event::Release = event
+            && state.release()
+        {
             buffer.destroy();
         }
     }
