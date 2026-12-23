@@ -1,6 +1,6 @@
 [package]
 name = "noir-wallpaper"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 description = "Wayland wallpaper daemon that paints into wl_shm buffers, built for the noir-shell"
 license = "MIT"
