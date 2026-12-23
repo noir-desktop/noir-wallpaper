@@ -63,7 +63,7 @@ Events come out on stdout, one JSON object per line:
 | `{"event":"error","message":"..."}` | A command failed. A bad `set` keeps the previous wallpaper. |
 | `{"event":"context_menu","output":"DP-1","x":120,"y":80}` | Right click, in logical pixels on that output. |
 
-Closing stdin also stops the daemon within a second. Diagnostics go to stderr. Set `fade_ms` to `0` when the compositor lacks the protocols above.
+Closing stdin also stops the daemon within a second. Diagnostics go to stderr; set `NOIR_WALLPAPER_DEBUG=1` to log how long each `set` takes. Set `fade_ms` to `0` when the compositor lacks the protocols above.
 
 ## How it works
 
@@ -71,7 +71,7 @@ Closing stdin also stops the daemon within a second. Diagnostics go to stderr. S
 - A fade puts the old image in a temporary subsurface above the root and steps its `wp_alpha_modifier_v1` factor from opaque to transparent, then destroys the subsurface.
 - Buffers are written to an anonymous memory file. The daemon keeps no mapping or file descriptor after the compositor takes the buffer, and it destroys the buffer on release.
 - Outputs with the same pixel size share one `wl_buffer`: the image is decoded, fitted and uploaded once and attached to each of them, and the buffer is destroyed when the last output releases it. A solid color is a 1x1 buffer stretched by the compositor.
-- A new image decodes once per distinct output size. The decoded source is dropped as soon as the output buffer exists.
+- A file is decoded once per change and scaled with SIMD convolution (`fast_image_resize`, Catmull-Rom), about 40 ms per output size for a 4K photo. The decoded source is dropped once every output has its buffer.
 - glibc is told to map big allocations and to trim the heap after each repaint, so the freed pixels go back to the system.
 - The parsing, fitting and geometry code is plain Rust with tests that need no compositor.
 

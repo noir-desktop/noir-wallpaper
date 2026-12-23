@@ -209,7 +209,8 @@ fn handle_line(app: &mut App, line: &str, qh: &wayland_client::QueueHandle<App>)
             background,
             fade_ms,
         }) => {
-            if let Err(e) = app.set(
+            let started = Instant::now();
+            let result = app.set(
                 Wallpaper {
                     path: Some(path),
                     fit,
@@ -217,7 +218,9 @@ fn handle_line(app: &mut App, line: &str, qh: &wayland_client::QueueHandle<App>)
                 },
                 fade_ms,
                 qh,
-            ) {
+            );
+            debug(&format!("set took {} ms", started.elapsed().as_millis()));
+            if let Err(e) = result {
                 println!("{}", error_event(&e));
             }
         }
@@ -240,4 +243,11 @@ fn handle_line(app: &mut App, line: &str, qh: &wayland_client::QueueHandle<App>)
         Err(e) => println!("{}", error_event(&e)),
     }
     true
+}
+
+/// Timing lines for diagnosis, only when `NOIR_WALLPAPER_DEBUG` is set.
+fn debug(msg: &str) {
+    if std::env::var_os("NOIR_WALLPAPER_DEBUG").is_some() {
+        log(msg);
+    }
 }

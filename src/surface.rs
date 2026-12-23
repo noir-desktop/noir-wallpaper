@@ -51,6 +51,22 @@ type BufferCache = Vec<((u32, u32), Shared)>;
 struct Caches {
     new: BufferCache,
     old: BufferCache,
+    /// Decoded sources, so one file is decoded once per pass whatever the output sizes.
+    decoded: Vec<(PathBuf, image::RgbaImage)>,
+}
+
+/// Pixel size an output needs, and whether the compositor stretches a 1x1 solid buffer.
+#[derive(Clone, Copy)]
+struct Target {
+    pw: u32,
+    ph: u32,
+    stretch: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    New,
+    Old,
 }
 
 impl Caches {
@@ -339,16 +355,12 @@ impl App {
             return Ok(());
         }
 
-        let stretch = surf.viewport.is_some();
-        let buffer = shared_buffer(
-            &self.g.shm,
-            qh,
-            &mut caches.new,
-            &wallpaper,
+        let target = Target {
             pw,
             ph,
-            stretch,
-        )?;
+            stretch: surf.viewport.is_some(),
+        };
+        let buffer = shared_buffer(&self.g.shm, qh, caches, Side::New, &wallpaper, target)?;
 
         // The old image goes in a temporary subsurface that fades out above the root.
         let mut new_fade = None;
@@ -356,8 +368,7 @@ impl App {
             (fade, &self.g.subcompositor, &self.g.alpha_modifier)
         {
             // A failure to rebuild the old image only skips the fade.
-            if let Ok(old_buf) =
-                shared_buffer(&self.g.shm, qh, &mut caches.old, &req.old, pw, ph, stretch)
+            if let Ok(old_buf) = shared_buffer(&self.g.shm, qh, caches, Side::Old, &req.old, target)
             {
                 let surface = self.g.compositor.create_surface(qh, ());
                 let subsurface = sub.get_subsurface(&surface, &surf.surface, qh, ());
@@ -443,11 +454,10 @@ impl App {
 fn shared_buffer<D>(
     shm: &wl_shm::WlShm,
     qh: &QueueHandle<D>,
-    cache: &mut BufferCache,
+    caches: &mut Caches,
+    side: Side,
     wallpaper: &Wallpaper,
-    pw: u32,
-    ph: u32,
-    stretch: bool,
+    target: Target,
 ) -> Result<wl_buffer::WlBuffer, String>
 where
     D: Dispatch<wl_shm::WlShm, ()>
@@ -455,10 +465,14 @@ where
         + Dispatch<wl_buffer::WlBuffer, Arc<BufferState>>
         + 'static,
 {
-    let (bw, bh) = if wallpaper.path.is_none() && stretch {
+    let (bw, bh) = if wallpaper.path.is_none() && target.stretch {
         (1, 1)
     } else {
-        (pw, ph)
+        (target.pw, target.ph)
+    };
+    let cache = match side {
+        Side::New => &mut caches.new,
+        Side::Old => &mut caches.old,
     };
     let pos = match cache.iter().position(|(size, _)| *size == (bw, bh)) {
         Some(p) => p,
@@ -466,8 +480,21 @@ where
             let pixels = match &wallpaper.path {
                 None => fit::solid(wallpaper.background, bw, bh),
                 Some(path) => {
-                    let img = fit::decode(path).map_err(|e| e.to_string())?;
-                    fit::fit_image(img, wallpaper.fit, wallpaper.background, bw, bh)
+                    let at = match caches.decoded.iter().position(|(p, _)| p == path) {
+                        Some(at) => at,
+                        None => {
+                            let img = fit::decode(path).map_err(|e| e.to_string())?;
+                            caches.decoded.push((path.clone(), img.into_rgba8()));
+                            caches.decoded.len() - 1
+                        }
+                    };
+                    fit::fit_rgba(
+                        &caches.decoded[at].1,
+                        wallpaper.fit,
+                        wallpaper.background,
+                        bw,
+                        bh,
+                    )
                 }
             };
             let (buffer, state) = shm::create_buffer(shm, qh, &pixels.data, bw, bh)

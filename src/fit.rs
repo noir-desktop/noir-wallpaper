@@ -3,6 +3,8 @@
 //! The buffer byte order is `[b, g, r, a]`, which is `Xrgb8888` on little-endian
 //! machines (the alpha byte is always 255).
 
+use fast_image_resize::images::{Image as FirImage, ImageRef};
+use fast_image_resize::{FilterType as FirFilter, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, RgbaImage, imageops::FilterType};
 use std::path::Path;
 
@@ -94,39 +96,47 @@ pub fn solid(bg: Rgb, width: u32, height: u32) -> Buffer {
 /// Fit `img` into a `width` x `height` buffer. Takes the image by value so the
 /// decoded source is dropped before this function returns.
 pub fn fit_image(img: DynamicImage, fit: Fit, bg: Rgb, width: u32, height: u32) -> Buffer {
+    let rgba = img.into_rgba8();
+    fit_rgba(&rgba, fit, bg, width, height)
+}
+
+/// Same as [`fit_image`] for a decoded image that several outputs share, so the
+/// source is decoded once and fitted to each output size in parallel.
+pub fn fit_rgba(src: &RgbaImage, fit: Fit, bg: Rgb, width: u32, height: u32) -> Buffer {
     let (width, height) = (width.max(1), height.max(1));
-    let mut canvas = vec![0u8; (width * height * 4) as usize];
-    for px in canvas.chunks_exact_mut(4) {
-        px.copy_from_slice(&[bg.2, bg.1, bg.0, 255]);
-    }
+    let mut canvas = solid(bg, width, height).data;
+    let (sw, sh) = (src.width().max(1), src.height().max(1));
 
     match fit {
         Fit::Fill => {
-            let src = img.resize_to_fill(width, height, FILTER).into_rgba8();
-            drop(img);
-            blit(&mut canvas, width, height, &src, 0, 0, bg);
+            // Scale to cover the output, then keep the centered crop: resize only the
+            // part of the source that stays visible.
+            let scale = (width as f64 / sw as f64).max(height as f64 / sh as f64);
+            let (cw, ch) = (width as f64 / scale, height as f64 / scale);
+            let crop = ((sw as f64 - cw) / 2.0, (sh as f64 - ch) / 2.0, cw, ch);
+            let out = resize(src, width, height, Some(crop));
+            blit(&mut canvas, width, height, &out, 0, 0, bg);
         }
         Fit::Fit => {
-            let src = img.resize(width, height, FILTER).into_rgba8();
-            drop(img);
-            let x = (width as i64 - src.width() as i64) / 2;
-            let y = (height as i64 - src.height() as i64) / 2;
-            blit(&mut canvas, width, height, &src, x, y, bg);
+            let scale = (width as f64 / sw as f64).min(height as f64 / sh as f64);
+            let dw = ((sw as f64 * scale).round() as u32).clamp(1, width);
+            let dh = ((sh as f64 * scale).round() as u32).clamp(1, height);
+            let out = resize(src, dw, dh, None);
+            let x = (width as i64 - dw as i64) / 2;
+            let y = (height as i64 - dh as i64) / 2;
+            blit(&mut canvas, width, height, &out, x, y, bg);
         }
         Fit::Center => {
-            let src = img.into_rgba8();
-            let x = (width as i64 - src.width() as i64) / 2;
-            let y = (height as i64 - src.height() as i64) / 2;
-            blit(&mut canvas, width, height, &src, x, y, bg);
+            let x = (width as i64 - sw as i64) / 2;
+            let y = (height as i64 - sh as i64) / 2;
+            blit(&mut canvas, width, height, src, x, y, bg);
         }
         Fit::Tile => {
-            let src = img.into_rgba8();
-            let (sw, sh) = (src.width().max(1), src.height().max(1));
             let mut ty = 0;
             while ty < height as i64 {
                 let mut tx = 0;
                 while tx < width as i64 {
-                    blit(&mut canvas, width, height, &src, tx, ty, bg);
+                    blit(&mut canvas, width, height, src, tx, ty, bg);
                     tx += sw as i64;
                 }
                 ty += sh as i64;
@@ -139,6 +149,30 @@ pub fn fit_image(img: DynamicImage, fit: Fit, bg: Rgb, width: u32, height: u32) 
         height,
         data: canvas,
     }
+}
+
+/// Resize `src` to `dw` x `dh`, optionally from a crop box `(left, top, width, height)`
+/// in source pixels. Uses SIMD convolution; falls back to the slower `image` resize
+/// if that fails, so a resize never aborts the daemon.
+fn resize(src: &RgbaImage, dw: u32, dh: u32, crop: Option<(f64, f64, f64, f64)>) -> RgbaImage {
+    let fast = || -> Option<RgbaImage> {
+        let view = ImageRef::new(src.width(), src.height(), src.as_raw(), PixelType::U8x4).ok()?;
+        let mut dst = FirImage::new(dw, dh, PixelType::U8x4);
+        let mut opts =
+            ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FirFilter::CatmullRom));
+        if let Some((l, t, w, h)) = crop {
+            opts = opts.crop(l, t, w, h);
+        }
+        Resizer::new().resize(&view, &mut dst, &opts).ok()?;
+        RgbaImage::from_raw(dw, dh, dst.into_vec())
+    };
+    fast().unwrap_or_else(|| {
+        let img = DynamicImage::ImageRgba8(src.clone());
+        match crop {
+            Some(_) => img.resize_to_fill(dw, dh, FILTER).into_rgba8(),
+            None => img.resize_exact(dw, dh, FILTER).into_rgba8(),
+        }
+    })
 }
 
 /// Copy `src` into `canvas` at offset `(ox, oy)`, clipping and flattening alpha over `bg`.
