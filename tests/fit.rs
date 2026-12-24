@@ -135,3 +135,14 @@ fn solid_fills_every_pixel() {
     assert_eq!(buf.data.len(), 3 * 2 * 4);
     assert!(buf.data.chunks_exact(4).all(|p| p == BGCOL));
 }
+
+#[test]
+fn decodes_by_content_not_by_extension() {
+    // A PNG saved as .jpg is common in downloaded wallpapers.
+    let png = tmp("really-a-png.jpg");
+    split_image(8, 4)
+        .save_with_format(&png, image::ImageFormat::Png)
+        .unwrap();
+    let img = decode(&png).unwrap();
+    assert_eq!((img.width(), img.height()), (8, 4));
+}

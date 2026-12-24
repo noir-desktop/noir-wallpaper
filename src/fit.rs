@@ -76,7 +76,15 @@ pub fn decode(path: &Path) -> Result<DynamicImage, Error> {
     if ext == "svg" || ext == "svgz" {
         return Err(Error::Unsupported("unsupported format: svg".into()));
     }
-    image::open(path).map_err(|e| Error::Decode(format!("cannot decode image: {e}")))
+    // Guess the format from the file content: many downloaded wallpapers carry
+    // the wrong extension (a PNG named .jpg).
+    let fail = |e: &dyn std::fmt::Display| Error::Decode(format!("cannot decode image: {e}"));
+    image::ImageReader::open(path)
+        .map_err(|e| fail(&e))?
+        .with_guessed_format()
+        .map_err(|e| fail(&e))?
+        .decode()
+        .map_err(|e| fail(&e))
 }
 
 /// A buffer of one color.
