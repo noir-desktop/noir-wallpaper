@@ -40,40 +40,17 @@ Show one image on every output until you press Ctrl+C:
 noir-wallpaper show --image photo.jpg --fit fill --background '#0B0B0C'
 ```
 
-Run as a service controlled by JSON lines (this is how noir-shell uses it):
+Run it as a service controlled by JSON lines on stdin, which is how noir-shell uses it:
 
 ```sh
 noir-wallpaper serve
 ```
 
-Commands go to stdin, one JSON object per line:
+```json
+{"cmd":"set","path":"photo.jpg","fit":"fill","background":"#0B0B0C","fade_ms":400}
+```
 
-| Command | Effect |
-|---|---|
-| `{"cmd":"set","path":"/p/a.jpg","fit":"fill","background":"#0B0B0C","fade_ms":400}` | Show the image. `fit` defaults to `fill`, `background` to `#0B0B0C`, `fade_ms` to `0` (instant, capped at 5000). |
-| `{"cmd":"color","background":"#202020","fade_ms":300}` | Show one color on every output. |
-| `{"cmd":"hide"}` | Destroy the surfaces. |
-| `{"cmd":"show"}` | Recreate the surfaces with the last image. |
-| `{"cmd":"quit"}` | Exit with code 0. |
-
-Events come out on stdout, one JSON object per line:
-
-| Event | Meaning |
-|---|---|
-| `{"event":"error","message":"..."}` | A command failed. A bad `set` keeps the previous wallpaper. |
-| `{"event":"context_menu","output":"DP-1","x":120,"y":80}` | Right click, in logical pixels on that output. |
-
-Closing stdin also stops the daemon within a second. Diagnostics go to stderr; set `NOIR_WALLPAPER_DEBUG=1` to log how long each `set` takes. Set `fade_ms` to `0` when the compositor lacks the protocols above.
-
-## How it works
-
-- The root surface always holds the final image at the output's pixel size (logical size times scale), because some compositors mirror only the root surface of a layer surface (Umbriel's overview does).
-- A fade puts the old image in a temporary subsurface above the root and steps its `wp_alpha_modifier_v1` factor from opaque to transparent, then destroys the subsurface.
-- Buffers are written to an anonymous memory file. The daemon keeps no mapping or file descriptor after the compositor takes the buffer, and it destroys the buffer on release.
-- Outputs with the same pixel size share one `wl_buffer`: the image is decoded, fitted and uploaded once and attached to each of them, and the buffer is destroyed when the last output releases it. A solid color is a 1x1 buffer stretched by the compositor.
-- A file is decoded once per change and scaled with SIMD convolution (`fast_image_resize`, Catmull-Rom), about 40 ms per output size for a 4K photo. The decoded source is dropped once every output has its buffer.
-- glibc is told to map big allocations and to trim the heap after each repaint, so the freed pixels go back to the system.
-- The parsing, fitting and geometry code is plain Rust with tests that need no compositor.
+The commands, the events on stdout and the stdin-close behavior are in [docs/protocol.md](docs/protocol.md). [docs/how-it-works.md](docs/how-it-works.md) explains the shared-memory buffers, the fades and why idle memory stays near 4 MB.
 
 ## Security
 
@@ -92,6 +69,10 @@ cargo test
 ```
 
 Live checks (layer surfaces, hotplug, fades, the context menu) need a Wayland session.
+
+## Contributing
+
+Issues and pull requests are welcome. Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` before you open a pull request.
 
 ## License
 
