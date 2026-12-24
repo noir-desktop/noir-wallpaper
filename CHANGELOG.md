@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/noir-desktop/noir-wallpaper/compare/v0.1.0...v0.1.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* detect the image format from its content, not its extension ([1a9309f](https://github.com/noir-desktop/noir-wallpaper/commit/1a9309f204291305419f0574b9013631d85600d6))
+
 ## 0.1.0 (2026-12-23)
 
 
